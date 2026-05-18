@@ -1,0 +1,152 @@
+# ============================================================================
+# GitHub Actions: 使用 Nuitka 将 markdown_to_html_v12.18.py 编译为 Windows EXE
+#
+# 触发方式: GitHub 仓库 → Actions → "Build Windows EXE" → Run workflow
+#
+# ═══════════════════════════════════════════════════════════════════════════
+# Playwright 集成说明:
+#
+#   Playwright 需要 Chromium 浏览器内核 (~300MB) 才能运行。本 workflow 会:
+#   1. 安装 Playwright Python 包（编译进 exe）
+#   2. 下载 Chromium 浏览器（放在 exe 同目录的 ms-playwright/ 下）
+#   3. 生成 run.bat 启动脚本，自动设置 PLAYWRIGHT_BROWSERS_PATH 环境变量
+#
+#   注意: 由于 Chromium 体积巨大，无法打进单个 exe 文件。采用
+#   --standalone 模式，exe + 浏览器 一起打包为 zip，解压后运行 run.bat 即可。
+#   如果不需要 Playwright 完整性校验功能（仅影响控制台输出一行 [BROWSER]），
+#   可以只保留 exe，忽略 ms-playwright/ 文件夹。
+# ============================================================================
+
+name: Build Windows EXE
+
+on:
+  workflow_dispatch:
+    inputs:
+      python_version:
+        description: 'Python 版本'
+        required: true
+        default: '3.11'
+        type: choice
+        options:
+          - '3.10'
+          - '3.11'
+          - '3.12'
+
+jobs:
+  build:
+    name: Compile with Nuitka
+    runs-on: windows-latest
+
+    steps:
+      # ── 1. 检出代码 ──────────────────────────────────────────────
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # ── 2. 设置 Python ──────────────────────────────────────────
+      - name: Setup Python ${{ github.event.inputs.python_version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ github.event.inputs.python_version }}
+
+      # ── 3. 安装 pip 依赖 ────────────────────────────────────────
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements_v12.18.txt
+          pip install nuitka
+
+      # ── 4. 下载 Playwright Chromium 浏览器 ─────────────────────
+      - name: Install Playwright Chromium browser
+        run: |
+          python -m playwright install chromium
+
+      # ── 5. 查找 Playwright 浏览器安装路径 ──────────────────────
+      - name: Locate Playwright browser path
+        id: find_browser
+        shell: pwsh
+        run: |
+          $browsersPath = "$env:USERPROFILE\AppData\Local\ms-playwright"
+          if (Test-Path -LiteralPath $browsersPath) {
+              $chromiumDirs = Get-ChildItem -LiteralPath $browsersPath -Directory `
+                  | Where-Object { $_.Name -like "chromium-*" }
+              if ($chromiumDirs.Count -gt 0) {
+                  $browserDir = $chromiumDirs[0].FullName
+                  echo "Found Playwright browser at: $browserDir"
+                  echo "PLAYWRIGHT_BROWSER=$browserDir" >> $env:GITHUB_OUTPUT
+              } else {
+                  echo "WARNING: No chromium-* directory found under $browsersPath"
+                  echo "PLAYWRIGHT_BROWSER=" >> $env:GITHUB_OUTPUT
+              }
+          } else {
+              echo "WARNING: ms-playwright directory not found"
+              echo "PLAYWRIGHT_BROWSER=" >> $env:GITHUB_OUTPUT
+          }
+
+      # ── 6. 用 Nuitka 编译为 EXE ────────────────────────────────
+      - name: Compile with Nuitka (--standalone)
+        run: |
+          python -m nuitka `
+            --standalone `
+            --output-dir=build_out `
+            --output-file=markdown_to_html_v12.18.exe `
+            --enable-plugin=no-qt `
+            --include-package=playwright `
+            --include-module=playwright.sync_api `
+            --include-package=ziamath `
+            --include-package=pygments `
+            --include-package=markdown `
+            --include-package=bs4 `
+            --include-module=beautifulsoup4 `
+            --follow-imports `
+            --msvc=latest `
+            --verbose `
+            markdown_to_html_v12.18.py
+
+      # ── 7. 复制 Playwright 浏览器到输出目录 ────────────────────
+      - name: Bundle Playwright browser into output
+        shell: pwsh
+        run: |
+          $browserPath = "${{ steps.find_browser.outputs.PLAYWRIGHT_BROWSER }}"
+          if ([string]::IsNullOrEmpty($browserPath)) {
+              echo "No Playwright browser to bundle (feature will be unavailable at runtime)"
+          } else {
+              $outDir = "build_out\markdown_to_html_v12.18.dist"
+              $targetDir = "$outDir\ms-playwright"
+              New-Item -ItemType Directory -Path $targetDir -Force | Out-Null
+              Copy-Item -LiteralPath $browserPath -Destination $targetDir -Recurse -Force
+              echo "Copied Playwright browser to: $targetDir"
+          }
+
+      # ── 8. 生成启动脚本 (自动设置 PLAYWRIGHT_BROWSERS_PATH) ───
+      - name: Create run.bat launcher
+        shell: pwsh
+        run: |
+          $outDir = "build_out\markdown_to_html_v12.18.dist"
+          $batContent = @'
+@echo off
+chcp 65001 >nul
+set "PLAYWRIGHT_BROWSERS_PATH=%~dp0ms-playwright"
+echo [INFO] PLAYWRIGHT_BROWSERS_PATH set to %PLAYWRIGHT_BROWSERS_PATH%
+echo.
+"%~dp0markdown_to_html_v12.18.exe" %*
+pause
+'@
+          Set-Content -Path "$outDir\run.bat" -Value $batContent -Encoding UTF8
+          echo "Created run.bat"
+
+      # ── 9. 打包为 zip ───────────────────────────────────────────
+      - name: Package into ZIP archive
+        shell: pwsh
+        run: |
+          Compress-Archive -Path "build_out\markdown_to_html_v12.18.dist\*" `
+            -DestinationPath "markdown_to_html_v12.18.zip" -Force
+          $zipSize = (Get-Item "markdown_to_html_v12.18.zip").Length
+          echo "ZIP size: $([math]::Round($zipSize / 1MB, 2)) MB"
+
+      # ── 10. 上传 Artifact ───────────────────────────────────────
+      - name: Upload compiled artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: markdown_to_html_v12.18-windows-x64
+          path: markdown_to_html_v12.18.zip
+          compression-level: 0  # 已经 zip 过了，不用再压
