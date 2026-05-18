@@ -96,7 +96,6 @@ jobs:
             --include-package=pygments `
             --include-package=markdown `
             --include-package=bs4 `
-            --include-module=beautifulsoup4 `
             --follow-imports `
             --msvc=latest `
             --verbose `
