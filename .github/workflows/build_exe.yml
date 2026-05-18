@@ -122,16 +122,13 @@ jobs:
         shell: pwsh
         run: |
           $outDir = "build_out\markdown_to_html_v12.18.dist"
-          $batContent = @'
-@echo off
-chcp 65001 >nul
-set "PLAYWRIGHT_BROWSERS_PATH=%~dp0ms-playwright"
-echo [INFO] PLAYWRIGHT_BROWSERS_PATH set to %PLAYWRIGHT_BROWSERS_PATH%
-echo.
-"%~dp0markdown_to_html_v12.18.exe" %*
-pause
-'@
-          Set-Content -Path "$outDir\run.bat" -Value $batContent -Encoding UTF8
+          Add-Content -Path "$outDir\run.bat" -Value '@echo off'
+          Add-Content -Path "$outDir\run.bat" -Value 'chcp 65001 >nul'
+          Add-Content -Path "$outDir\run.bat" -Value 'set "PLAYWRIGHT_BROWSERS_PATH=%~dp0ms-playwright"'
+          Add-Content -Path "$outDir\run.bat" -Value 'echo [INFO] PLAYWRIGHT_BROWSERS_PATH set to %PLAYWRIGHT_BROWSERS_PATH%'
+          Add-Content -Path "$outDir\run.bat" -Value 'echo.'
+          Add-Content -Path "$outDir\run.bat" -Value '"%~dp0markdown_to_html_v12.18.exe" %*'
+          Add-Content -Path "$outDir\run.bat" -Value 'pause'
           echo "Created run.bat"
 
       # ── 9. 打包为 zip ───────────────────────────────────────────
